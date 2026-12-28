@@ -26,7 +26,8 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          whoami /all
+          $principal = [Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()
+          "Elevated administrator role: $($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))"
           Get-CimInstance Win32_OperatingSystem | Format-List Caption,Version,OSArchitecture | Out-String
           Get-Volume | Format-Table DriveLetter,FileSystem,FileSystemLabel | Out-String
       - name: Unix execution context
@@ -35,7 +36,8 @@ jobs:
         run: |
           id
           if [[ "$RUNNER_OS" == macOS ]]; then
-            stat -f "Filesystem type: %T" "${RUNNER_TEMP}"
+            df -P "${RUNNER_TEMP}"
+            mount
           else
             df -T "${RUNNER_TEMP}"
           fi
