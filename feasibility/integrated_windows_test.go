@@ -21,6 +21,14 @@ func TestIntegratedWindowsACLDenial(t *testing.T) {
 	ih, dh := digest(t, in), digest(t, dst)
 	// Only the synthetic file receives a deny ACE; the temporary directory is unchanged.
 	cmd := func(args ...string) error { return exec.Command("icacls.exe", args...).Run() }
+	if e := cmd(dst, "/inheritance:r"); e != nil {
+		t.Fatalf("remove inherited fixture ACL: %v", e)
+	}
+	defer func() {
+		if e := cmd(dst, "/inheritance:e"); e != nil {
+			t.Errorf("restore fixture inheritance: %v", e)
+		}
+	}()
 	if e := cmd(dst, "/deny", "*S-1-1-0:(RD)"); e != nil {
 		t.Fatalf("set synthetic ACL: %v", e)
 	}
@@ -44,6 +52,9 @@ func TestIntegratedWindowsACLDenial(t *testing.T) {
 	}
 	if e := cmd(dst, "/remove:d", "*S-1-1-0"); e != nil {
 		t.Fatalf("restore ACL for hash: %v", e)
+	}
+	if e := cmd(dst, "/inheritance:e"); e != nil {
+		t.Fatalf("restore inheritance for hash: %v", e)
 	}
 	if digest(t, in) != ih || digest(t, dst) != dh {
 		t.Fatal("protected content changed")
