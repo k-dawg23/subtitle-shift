@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025, macos-15]
+        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-24.04","windows-2025"]' || '["ubuntu-24.04","windows-2025","macos-15"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -22,6 +22,19 @@ jobs:
         with:
           go-version: '1.27.4'
           cache: false
+      - name: Windows execution context
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          whoami /all
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,OSArchitecture
+          Get-Volume | Select-Object DriveLetter,FileSystem,FileSystemLabel
+      - name: Unix execution context
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          id
+          df -T "${RUNNER_TEMP}" || df "${RUNNER_TEMP}"
       - name: Native toolchain and filesystem proof
         shell: bash
         run: |
