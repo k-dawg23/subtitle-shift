@@ -16,7 +16,10 @@ func missingSymlinkPrivilege(err error) bool { return errors.Is(err, syscall.Err
 
 func TestWindowsUnsupportedPaths(t *testing.T) {
 	dir, input, dest := fixture(t)
-	for _, path := range []string{"NUL.srt", `\\.\pipe\test.srt`, `\\?\GLOBALROOT\Device\test.srt`, filepath.Join(dir, "source.srt:stream.srt")} {
+	// Windows can allow a device base name followed by a file extension.
+	out, err := Shift("NUL", dest, false, 1000, "clip")
+	assertFailure(t, out, err, Input, ErrIneligible)
+	for _, path := range []string{`\\.\pipe\test.srt`, `\\?\GLOBALROOT\Device\test.srt`, filepath.Join(dir, "source.srt:stream.srt")} {
 		out, err := Shift(path, dest, false, 1000, "clip")
 		assertFailure(t, out, err, Input, ErrIneligible)
 		out, err = Shift(input, path, true, 1000, "clip")
@@ -126,7 +129,7 @@ func TestWindowsACLDenial(t *testing.T) {
 			defer icacls(t, path, "/inheritance:e")
 			icacls(t, path, "/deny", "*S-1-1-0:(RD)")
 			defer icacls(t, path, "/remove:d", "*S-1-1-0")
-			probe, err := openRead(path, name == "input")
+			probe, err := os.Open(path)
 			if err == nil {
 				if err := probe.Close(); err != nil {
 					t.Fatal(err)
