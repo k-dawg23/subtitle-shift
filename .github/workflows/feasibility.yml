@@ -27,8 +27,8 @@ jobs:
         shell: pwsh
         run: |
           whoami /all
-          Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,OSArchitecture
-          Get-Volume | Select-Object DriveLetter,FileSystem,FileSystemLabel
+          Get-CimInstance Win32_OperatingSystem | Format-List Caption,Version,OSArchitecture | Out-String
+          Get-Volume | Format-Table DriveLetter,FileSystem,FileSystemLabel | Out-String
       - name: Unix execution context
         if: runner.os != 'Windows'
         shell: bash

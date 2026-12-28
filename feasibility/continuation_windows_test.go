@@ -49,7 +49,9 @@ func TestWindowsRenameFailures(t *testing.T) {
 			} else {
 				t.Logf("native error=%v", e)
 			}
-			if digest(t, dst) != before {
+			after := digest(t, dst)
+			t.Logf("destination before_sha256=%x after_sha256=%x", before, after)
+			if after != before {
 				t.Fatal("destination missing or modified")
 			}
 			if e = os.Remove(stage); e != nil {
