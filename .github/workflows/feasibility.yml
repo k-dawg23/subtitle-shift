@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-24.04","windows-2025"]' || '["ubuntu-24.04","windows-2025","macos-15"]') }}
+        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-24.04","windows-2025"]' || '["ubuntu-24.04","windows-2025","macos-26"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -53,9 +53,12 @@ jobs:
           go build -trimpath -o package/subtitle-shift-feasibility/subtitle-shift ./feasibility/cmd
           cp README.md LICENSE package/subtitle-shift-feasibility/
           file package/subtitle-shift-feasibility/subtitle-shift
+          shasum -a 256 package/subtitle-shift-feasibility/subtitle-shift
           tar -C package -czf feasibility-darwin-arm64.tar.gz subtitle-shift-feasibility
           shasum -a 256 feasibility-darwin-arm64.tar.gz | tee SHA256SUMS.txt
           tar -C extracted -xzf feasibility-darwin-arm64.tar.gz
+          file extracted/subtitle-shift-feasibility/subtitle-shift
+          shasum -a 256 extracted/subtitle-shift-feasibility/subtitle-shift
           extracted/subtitle-shift-feasibility/subtitle-shift
       - name: Upload opaque archive and checksum
         if: runner.os == 'macOS'
