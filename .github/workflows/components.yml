@@ -66,7 +66,33 @@ jobs:
           fi
       - name: Vet components
         run: go vet ./internal/...
+      - name: Record Unix filesystem test context
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          temp=${TMPDIR:-/tmp}
+          uname -smr
+          printf 'Effective UID: %s\n' "$(id -u)"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            sw_vers
+            device=$(df -P "$temp" | awk 'NR == 2 { print $1 }')
+            mount | awk -v device="$device" '$1 == device { print; found = 1 } END { if (!found) exit 1 }'
+          else
+            cat /etc/os-release
+            findmnt -n -o FSTYPE -T "$temp"
+          fi
+      - name: Record Windows filesystem test context
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber, OSArchitecture | Format-List
+          $tempDrive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot([IO.Path]::GetTempPath()))
+          "Test temp drive format: $($tempDrive.DriveFormat)"
+          $principal = [Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()
+          "Administrator role enabled: $($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))"
       - name: Run native component tests
-        run: go test -count=1 -v ./internal/...
+        env:
+          SUBTITLE_SHIFT_HOSTED_ACL: ${{ runner.os == 'Windows' && '1' || '0' }}
+        run: go test -count=1 -v -timeout=3m ./internal/...
       - name: Build components
         run: go build ./internal/...
