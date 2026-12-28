@@ -23,7 +23,7 @@ type proofOps struct {
 
 func standardOps() proofOps {
 	return proofOps{
-		identity: func(f *os.File) (os.FileInfo, error) { return f.Stat() },
+		identity: verifiedIdentity,
 		write: func(f *os.File, b []byte) error {
 			n, e := f.Write(b)
 			if e == nil && n != len(b) {

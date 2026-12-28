@@ -20,7 +20,7 @@ func TestIntegratedWindowsACLDenial(t *testing.T) {
 	ih, dh := digest(t, in), digest(t, dst)
 	// Only the synthetic file receives a deny ACE; the temporary directory is unchanged.
 	cmd := func(args ...string) error { return exec.Command("icacls.exe", args...).Run() }
-	if e := cmd(dst, "/deny", "*S-1-1-0:(R)"); e != nil {
+	if e := cmd(dst, "/deny", "*S-1-1-0:(RD)"); e != nil {
 		t.Fatalf("set synthetic ACL: %v", e)
 	}
 	defer func() {
