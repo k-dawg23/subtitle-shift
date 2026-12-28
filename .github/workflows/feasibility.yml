@@ -34,7 +34,11 @@ jobs:
         shell: bash
         run: |
           id
-          df -T "${RUNNER_TEMP}" || df "${RUNNER_TEMP}"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            stat -f "Filesystem type: %T" "${RUNNER_TEMP}"
+          else
+            df -T "${RUNNER_TEMP}"
+          fi
       - name: Native toolchain and filesystem proof
         shell: bash
         run: |

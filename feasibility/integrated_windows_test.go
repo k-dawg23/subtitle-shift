@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -28,6 +29,11 @@ func TestIntegratedWindowsACLDenial(t *testing.T) {
 			t.Errorf("restore synthetic ACL: %v", e)
 		}
 	}()
+	acl, aclErr := exec.Command("icacls.exe", dst).CombinedOutput()
+	if aclErr != nil {
+		t.Fatalf("inspect ACL: %v", aclErr)
+	}
+	t.Logf("fixture ACL contains deny ACE: %v", strings.Contains(string(acl), "(DENY)"))
 	if f, e := os.Open(dst); e == nil {
 		f.Close()
 		t.Fatal("ACL did not restrict read; cannot establish test precondition")
