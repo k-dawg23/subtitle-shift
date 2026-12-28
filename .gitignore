@@ -1,0 +1,10 @@
+/subtitle-shift
+/subtitle-shift.exe
+/dist/
+/coverage.out
+*.test
+*.tmp
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
