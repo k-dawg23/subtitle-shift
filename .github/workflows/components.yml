@@ -1,0 +1,72 @@
+name: Native components
+on:
+  push:
+    branches: [implementation]
+  pull_request:
+    branches: [main, implementation]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GOTOOLCHAIN: local
+  CGO_ENABLED: '0'
+
+jobs:
+  native:
+    name: Components (${{ matrix.goos }}/${{ matrix.goarch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            runner_arch: X64
+            goos: linux
+            goarch: amd64
+          - runner: windows-2025
+            runner_arch: X64
+            goos: windows
+            goarch: amd64
+          - runner: macos-26
+            runner_arch: ARM64
+            goos: darwin
+            goarch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Verify exact toolchain and native platform
+        shell: bash
+        env:
+          EXPECTED_OS: ${{ matrix.goos }}
+          EXPECTED_ARCH: ${{ matrix.goarch }}
+          EXPECTED_RUNNER_ARCH: ${{ matrix.runner_arch }}
+        run: |
+          printf 'Runner: %s %s\n' "$RUNNER_OS" "$RUNNER_ARCH"
+          go version
+          go env GOHOSTOS GOHOSTARCH GOOS GOARCH GOTOOLCHAIN
+          test "$RUNNER_ARCH" = "$EXPECTED_RUNNER_ARCH"
+          test "$(go version)" = "go version go1.27.4 $EXPECTED_OS/$EXPECTED_ARCH"
+          test "$(go env GOHOSTOS)/$(go env GOHOSTARCH)" = "$EXPECTED_OS/$EXPECTED_ARCH"
+          test "$(go env GOOS)/$(go env GOARCH)" = "$EXPECTED_OS/$EXPECTED_ARCH"
+          test "$(go env GOTOOLCHAIN)" = local
+      - name: Check formatting
+        shell: bash
+        run: |
+          unformatted=$(gofmt -l internal)
+          if [[ -n "$unformatted" ]]; then
+            printf '%s\n' "$unformatted"
+            exit 1
+          fi
+      - name: Vet components
+        run: go vet ./internal/...
+      - name: Run native component tests
+        run: go test -count=1 -v ./internal/...
+      - name: Build components
+        run: go build ./internal/...

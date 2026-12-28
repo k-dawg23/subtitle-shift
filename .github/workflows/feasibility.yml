@@ -1,7 +1,5 @@
 name: Feasibility
 on:
-  push:
-    branches: [implementation]
   workflow_dispatch:
 permissions:
   contents: read
@@ -12,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-24.04","windows-2025"]' || '["ubuntu-24.04","windows-2025","macos-26"]') }}
+        os: [ubuntu-24.04, windows-2025, macos-26]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -22,14 +20,24 @@ jobs:
         with:
           go-version: '1.27.4'
           cache: false
-      - name: Windows execution context
+      - name: Native Windows toolchain and filesystem proof
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $principal = [Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()
-          "Elevated administrator role: $($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))"
+          $elevated = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+          "Elevated administrator role: $elevated"
           Get-CimInstance Win32_OperatingSystem | Format-List Caption,Version,OSArchitecture | Out-String
           Get-Volume | Format-Table DriveLetter,FileSystem,FileSystemLabel | Out-String
+          go version
+          go env GOOS GOARCH GOTOOLCHAIN
+          if ($elevated) {
+            Write-Output '::notice::NOT RUN: TestIntegratedWindowsACLDenial requires a non-elevated Windows account on local NTFS. The elevated hosted fixture could not establish read denial.'
+            go test -v -skip '^TestIntegratedWindowsACLDenial$' ./feasibility
+          } else {
+            go test -v ./feasibility
+          }
+          exit $LASTEXITCODE
       - name: Unix execution context
         if: runner.os != 'Windows'
         shell: bash
@@ -41,7 +49,8 @@ jobs:
           else
             df -T "${RUNNER_TEMP}"
           fi
-      - name: Native toolchain and filesystem proof
+      - name: Native Unix toolchain and filesystem proof
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           uname -a
