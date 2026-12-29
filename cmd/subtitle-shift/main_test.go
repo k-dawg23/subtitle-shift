@@ -352,22 +352,27 @@ func TestOutputWriteFailure(t *testing.T) {
 }
 
 func TestExecutable(t *testing.T) {
-	dir := t.TempDir()
-	program := filepath.Join(dir, "subtitle-shift")
+	buildDir := os.Getenv("SUBTITLE_SHIFT_CI_BINARY_DIR")
+	suffix := ""
 	goTool := filepath.Join(runtime.GOROOT(), "bin", "go")
 	if runtime.GOOS == "windows" {
-		program += ".exe"
+		suffix = ".exe"
 		goTool += ".exe"
 	}
-	build := exec.Command(goTool, "build", "-trimpath", "-o", program, ".")
-	build.Env = append(os.Environ(), "GOTOOLCHAIN=local", "CGO_ENABLED=0")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build: %v\n%s", err, output)
+	program := filepath.Join(buildDir, "subtitle-shift"+suffix)
+	if buildDir == "" {
+		program = filepath.Join(t.TempDir(), "subtitle-shift"+suffix)
+		build := exec.Command(goTool, "build", "-trimpath", "-o", program, ".")
+		build.Env = append(os.Environ(), "GOTOOLCHAIN=local", "CGO_ENABLED=0")
+		if output, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("build: %v\n%s", err, output)
+		}
 	}
-	invoke := func(args ...string) commandResult {
+	dir := t.TempDir()
+	invoke := func(t *testing.T, executable string, args ...string) commandResult {
 		t.Helper()
 		var stdout, stderr bytes.Buffer
-		cmd := exec.Command(program, args...)
+		cmd := exec.Command(executable, args...)
 		cmd.Dir = dir
 		cmd.Env = append(os.Environ(), "PATH="+dir)
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -381,20 +386,65 @@ func TestExecutable(t *testing.T) {
 		}
 		return commandResult{status, stdout.String(), stderr.String()}
 	}
-	requireSummary(t, invoke("--version"), "subtitle-shift dev\n")
-	help := invoke("--help")
-	if help.status != 0 || help.stderr != "" || !strings.Contains(help.stdout, "Exit codes: 0 success") {
-		t.Fatalf("help: %+v", help)
+
+	if buildDir != "" {
+		stamped := filepath.Join(buildDir, "subtitle-shift-stamped"+suffix)
+		t.Run("native executable architecture and build metadata", func(t *testing.T) {
+			requireNativeBuild(t, program, os.Getenv("GITHUB_SHA"))
+			requireNativeBuild(t, stamped, os.Getenv("GITHUB_SHA"))
+		})
+		t.Run("temporary linker-injected version", func(t *testing.T) {
+			requireSummary(t, invoke(t, stamped, "--version"), "subtitle-shift v0.0.0-ci-test\n")
+		})
 	}
-	requireFailure(t, invoke("--offset=2s", "missing.srt"), 1, "missing.srt")
-	requireFailure(t, invoke("missing.srt"), 2, "input and --offset are required")
-	requireAbsent(t, filepath.Join(dir, "missing-shifted.srt"))
-	writeFixture(t, filepath.Join(dir, "-captions.srt"), srt)
-	requireSummary(t, invoke("--offset", "-500ms", "--output=out.srt", "--negative-policy", "error", "--", "-captions.srt"),
-		"Input: \"-captions.srt\"\nOutput: \"out.srt\"\nFormat: SRT\nOffset: -500 ms\nInput cues: 1\nRetained cues: 1\nClipped cues: 0\nRemoved cues: 0\n")
-	expected := "007\n00:00:00,500 --> 00:00:02,500\nsynthetic dialogue\nsecond line\n"
-	requireFailure(t, invoke("--offset=0", "--output=out.srt", "--", "-captions.srt"), 1, "Use --force")
-	requireContents(t, filepath.Join(dir, "out.srt"), expected)
-	requireContents(t, filepath.Join(dir, "-captions.srt"), srt)
-	requireNoStage(t, dir)
+	t.Run("help version usage and missing input", func(t *testing.T) {
+		requireSummary(t, invoke(t, program, "--version"), "subtitle-shift dev\n")
+		help := invoke(t, program, "--help")
+		if help.status != 0 || help.stderr != "" || !strings.Contains(help.stdout, "Exit codes: 0 success") {
+			t.Fatalf("help: %+v", help)
+		}
+		requireFailure(t, invoke(t, program, "--offset=2s", "missing.srt"), 1, "missing.srt")
+		requireFailure(t, invoke(t, program, "--unknown"), 2, "unknown option")
+		requireAbsent(t, filepath.Join(dir, "missing-shifted.srt"))
+		requireNoStage(t, dir)
+	})
+	t.Run("positive SRT default path and publication protections", func(t *testing.T) {
+		const input = "-captions file.srt"
+		const output = "-captions file-shifted.srt"
+		writeFixture(t, filepath.Join(dir, input), srt)
+		requireSummary(t, invoke(t, program, "--offset", "+2s", "--", input),
+			"Input: \"-captions file.srt\"\nOutput: \"-captions file-shifted.srt\"\nFormat: SRT\nOffset: 2000 ms\nInput cues: 1\nRetained cues: 1\nClipped cues: 0\nRemoved cues: 0\n")
+		requireContents(t, filepath.Join(dir, output), shiftedSRT)
+		requireNoStage(t, dir)
+
+		requireFailure(t, invoke(t, program, "--offset=0", "--", input), 1, "Use --force")
+		requireContents(t, filepath.Join(dir, output), shiftedSRT)
+		requireFailure(t, invoke(t, program, "--offset=-2s", "--negative-policy=error", "--force", "--", input), 1, "negative timestamp")
+		requireContents(t, filepath.Join(dir, output), shiftedSRT)
+		requireFailure(t, invoke(t, program, "--offset=-2s", "--negative-policy=error", "--output=absent.srt", "--", input), 1, "negative timestamp")
+		requireAbsent(t, filepath.Join(dir, "absent.srt"))
+		requireNoStage(t, dir)
+
+		requireSummary(t, invoke(t, program, "--offset=0", "--force", "--", input),
+			"Input: \"-captions file.srt\"\nOutput: \"-captions file-shifted.srt\"\nFormat: SRT\nOffset: 0 ms\nInput cues: 1\nRetained cues: 1\nClipped cues: 0\nRemoved cues: 0\n")
+		requireContents(t, filepath.Join(dir, output), srt)
+		requireFailure(t, invoke(t, program, "--offset=2s", "--force", "--output=./"+input, "--", input), 1, "destination refers to the input file")
+		requireContents(t, filepath.Join(dir, input), srt)
+		requireContents(t, filepath.Join(dir, output), srt)
+		requireNoStage(t, dir)
+	})
+	t.Run("negative WebVTT explicit path and metadata", func(t *testing.T) {
+		before := vttHeader + "discard\n00:00.100 --> 00:01.500\nremove\n\n" +
+			"one\n00:01.000 --> 00:03.000 align:start\nsynthetic dialogue\n\n" +
+			"two\n00:02.000 --> 00:04.000\nlater\n"
+		after := vttHeader + "one\n00:00.000 --> 00:01.500 align:start\nsynthetic dialogue\n\n" +
+			"two\n00:00.500 --> 00:02.500\nlater\n"
+		writeFixture(t, filepath.Join(dir, "captions.vtt"), before)
+		requireSummary(t, invoke(t, program, "--offset", "-1.5s", "--output", "corrected file.vtt", "captions.vtt"),
+			"Input: \"captions.vtt\"\nOutput: \"corrected file.vtt\"\nFormat: WebVTT\nOffset: -1500 ms\nInput cues: 3\nRetained cues: 2\nClipped cues: 1\nRemoved cues: 1\n")
+		requireContents(t, filepath.Join(dir, "corrected file.vtt"), after)
+		requireContents(t, filepath.Join(dir, "captions.vtt"), before)
+		requireAbsent(t, filepath.Join(dir, "captions-shifted.vtt"))
+		requireNoStage(t, dir)
+	})
 }

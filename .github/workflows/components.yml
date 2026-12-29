@@ -1,9 +1,9 @@
-name: Native components
+name: Native application CI
 on:
   push:
-    branches: [implementation]
+    branches: [implementation, main]
   pull_request:
-    branches: [main, implementation]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -13,22 +13,29 @@ env:
   GOTOOLCHAIN: local
   CGO_ENABLED: '0'
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   native:
-    name: Components (${{ matrix.goos }}/${{ matrix.goarch }})
+    name: Application (${{ matrix.goos }}/${{ matrix.goarch }})
     strategy:
       fail-fast: false
       matrix:
         include:
           - runner: ubuntu-24.04
+            runner_os: Linux
             runner_arch: X64
             goos: linux
             goarch: amd64
           - runner: windows-2025
+            runner_os: Windows
             runner_arch: X64
             goos: windows
             goarch: amd64
           - runner: macos-26
+            runner_os: macOS
             runner_arch: ARM64
             goos: darwin
             goarch: arm64
@@ -37,38 +44,47 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.4'
           cache: false
       - name: Verify exact toolchain and native platform
-        shell: bash
         env:
           EXPECTED_OS: ${{ matrix.goos }}
           EXPECTED_ARCH: ${{ matrix.goarch }}
+          EXPECTED_RUNNER_OS: ${{ matrix.runner_os }}
           EXPECTED_RUNNER_ARCH: ${{ matrix.runner_arch }}
         run: |
           printf 'Runner: %s %s\n' "$RUNNER_OS" "$RUNNER_ARCH"
           go version
           go env GOHOSTOS GOHOSTARCH GOOS GOARCH GOTOOLCHAIN
+          test "$RUNNER_OS" = "$EXPECTED_RUNNER_OS"
           test "$RUNNER_ARCH" = "$EXPECTED_RUNNER_ARCH"
           test "$(go version)" = "go version go1.27.4 $EXPECTED_OS/$EXPECTED_ARCH"
           test "$(go env GOHOSTOS)/$(go env GOHOSTARCH)" = "$EXPECTED_OS/$EXPECTED_ARCH"
           test "$(go env GOOS)/$(go env GOARCH)" = "$EXPECTED_OS/$EXPECTED_ARCH"
           test "$(go env GOTOOLCHAIN)" = local
-      - name: Check formatting
-        shell: bash
+      - name: Verify source commit and Git whitespace
         run: |
-          unformatted=$(gofmt -l internal)
+          revision=$(git rev-parse HEAD)
+          printf 'Checked out revision: %s\n' "$revision"
+          test "$revision" = "$GITHUB_SHA"
+          source_status=$(git status --porcelain)
+          test -z "$source_status"
+          # On a pull request this compares its synthetic merge against the base.
+          git show --format= --check --diff-merges=first-parent HEAD
+      - name: Check formatting
+        run: |
+          unformatted=$(gofmt -l cmd internal feasibility)
           if [[ -n "$unformatted" ]]; then
             printf '%s\n' "$unformatted"
             exit 1
           fi
-      - name: Vet components
-        run: go vet ./internal/...
+      - name: Vet Go packages
+        run: go vet ./...
       - name: Record Unix filesystem test context
         if: runner.os != 'Windows'
-        shell: bash
         run: |
           temp=${TMPDIR:-/tmp}
           uname -smr
@@ -90,9 +106,32 @@ jobs:
           "Test temp drive format: $($tempDrive.DriveFormat)"
           $principal = [Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()
           "Administrator role enabled: $($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))"
-      - name: Run native component tests
+      - name: Build production executables
+        run: |
+          suffix=
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            suffix=.exe
+          fi
+          go build -trimpath -buildvcs=true -o "$RUNNER_TEMP/subtitle-shift$suffix" ./cmd/subtitle-shift
+          go build -trimpath -buildvcs=true -ldflags '-X github.com/k-dawg23/subtitle-shift/internal/cli.Version=v0.0.0-ci-test' \
+            -o "$RUNNER_TEMP/subtitle-shift-stamped$suffix" ./cmd/subtitle-shift
+      - name: Run native production regressions and verify built executables
         env:
           SUBTITLE_SHIFT_HOSTED_ACL: ${{ runner.os == 'Windows' && '1' || '0' }}
-        run: go test -count=1 -v -timeout=3m ./internal/...
-      - name: Build components
-        run: go build ./internal/...
+          SUBTITLE_SHIFT_CI_BINARY_DIR: ${{ runner.temp }}
+        run: |
+          # Historical feasibility probes have their own manual workflow.
+          test -n "$SUBTITLE_SHIFT_CI_BINARY_DIR"
+          report=$(mktemp)
+          trap 'rm -f "$report"' EXIT
+          go test -count=1 -v -timeout=3m ./cmd/... ./internal/... | tee "$report"
+          # The case-alias fixture can skip on Linux after probing a case-sensitive filesystem.
+          # An unavailable permission, ACL or symlink test leaves required coverage unverified.
+          awk -v runner="$RUNNER_OS" '
+            $1 == "---" && $2 == "SKIP:" {
+              if (runner == "Linux" && $3 == "TestAliases/case_alias") next
+              print "Required native verification NOT RUN: " $3
+              missed = 1
+            }
+            END { exit missed }
+          ' "$report"
