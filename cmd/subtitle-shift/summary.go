@@ -52,7 +52,15 @@ Results
 		fmt.Fprintf(&out, "\n%d entries were removed because they would have finished\nbefore or exactly when the video begins.\n", counts.Removed)
 	}
 	if format == "WebVTT" && counts.Retained == 0 {
-		out.WriteString("\nThe WebVTT output is valid and contains no subtitle entries.\n")
+		if counts.Input > 0 {
+			out.WriteString(`
+All subtitle entries have been removed by the timing adjustment.
+The output is a valid WebVTT file, but no subtitles will be
+displayed during video playback when using this file.
+`)
+		} else {
+			out.WriteString("\nThe WebVTT output is valid and contains no subtitle entries.\n")
+		}
 	}
 	out.WriteString("\nThe original file was not changed.\n")
 	return out.String()

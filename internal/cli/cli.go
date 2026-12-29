@@ -177,10 +177,14 @@ Timing adjustments:
   them 0.75 seconds earlier. 0 makes an identical copy.
 
 Before the beginning of the video:
-  With clip, a subtitle entry is removed if it would finish before or
+  When using --negative-policy clip (the default),
+  a subtitle entry is removed if it would finish before or
   exactly when the video begins. An entry that starts before zero but
   ends after zero is shortened to start at zero.
-  With error, any adjusted time before zero stops the operation instead.
+
+  When using --negative-policy error,
+  any adjusted time before zero stops the operation instead.
+
   An SRT result must contain at least one entry; WebVTT may contain none.
 
 Output files:

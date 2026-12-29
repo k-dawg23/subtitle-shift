@@ -56,6 +56,11 @@ const oneShortened = "\n1 of the 2 entries kept was shortened because it would\n
 const oneRemoved = "\n1 entry was removed because it would have finished\nbefore or exactly when the video begins.\n"
 const twoRemoved = "\n2 entries were removed because they would have finished\nbefore or exactly when the video begins.\n"
 const emptyVTT = "\nThe WebVTT output is valid and contains no subtitle entries.\n"
+const allRemovedVTT = `
+All subtitle entries have been removed by the timing adjustment.
+The output is a valid WebVTT file, but no subtitles will be
+displayed during video playback when using this file.
+`
 const identicalCopy = "No timing change (0 ms). The output is an identical copy."
 
 func expectedSummary(input, output, format, adjustment string, total, kept, shortened, removed int, explanations string) string {
@@ -201,7 +206,7 @@ func TestTransformations(t *testing.T) {
 		{"WebVTT cue-free input", "captions.vtt", "captions-shifted.vtt", "WEBVTT\n", "WEBVTT\n", "WebVTT",
 			[]string{"--offset", "1s"}, "Subtitles moved 1 second later (+1000 ms).", 0, 0, 0, 0, emptyVTT},
 		{"WebVTT removes all", "captions.vtt", "captions-shifted.vtt", "WEBVTT\n\n" + overlapVTT, "WEBVTT\n", "WebVTT",
-			[]string{"--offset=-4s"}, "Subtitles moved 4 seconds earlier (-4000 ms).", 2, 0, 0, 2, twoRemoved + emptyVTT},
+			[]string{"--offset=-4s"}, "Subtitles moved 4 seconds earlier (-4000 ms).", 2, 0, 0, 2, twoRemoved + allRemovedVTT},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Chdir(t.TempDir())
@@ -403,6 +408,85 @@ func TestOutputWriteFailure(t *testing.T) {
 	}
 }
 
+const expectedHelp = `Subtitle Shift - Move subtitles earlier or later in a video.
+
+Use Subtitle Shift when subtitles appear too early or too late
+during video playback.
+
+For example, if subtitles appear 2 seconds before the corresponding
+speech, use a positive offset of 2s to move them later.
+
+Creates a separate SRT or WebVTT subtitle file with adjusted timing.
+It does not change the original file or automatically synchronise subtitles.
+
+Usage:
+  subtitle-shift [options] <input-file>
+  subtitle-shift --help
+  subtitle-shift --version
+
+Options (before the input file):
+  --offset <duration>         Amount of time to move subtitles earlier
+                              or later (required).
+  --output <path>             Name and location of the output file
+  --negative-policy <policy>  clip (default) or error
+  --force                     Allow an existing output file to be
+                              overwritten.
+  --help                      Show this help (alone)
+  --version                   Show the version (alone)
+
+Timing adjustments:
+  A positive offset moves subtitles later; a negative offset moves them
+  earlier. For example, 2s moves them 2 seconds later and -750ms moves
+  them 0.75 seconds earlier. 0 makes an identical copy.
+
+Before the beginning of the video:
+  When using --negative-policy clip (the default),
+  a subtitle entry is removed if it would finish before or
+  exactly when the video begins. An entry that starts before zero but
+  ends after zero is shortened to start at zero.
+
+  When using --negative-policy error,
+  any adjusted time before zero stops the operation instead.
+
+  An SRT result must contain at least one entry; WebVTT may contain none.
+
+Output files:
+  By default, -shifted is added before the input extension in the same
+  directory. A relative --output path is relative to the current directory.
+  The output extension must match the input extension, ignoring case.
+  Only eligible regular output files can be overwritten with --force.
+  The original file and any path referring to it are protected, even with
+  --force. Symbolic links and other unsupported output file types are
+  rejected.
+  The output directory must already exist.
+
+Examples:
+  subtitle-shift --offset 2s captions.srt
+  subtitle-shift --offset=-750ms captions.vtt
+  subtitle-shift --offset 0 captions.srt
+  subtitle-shift --offset 1.5s --output corrected.vtt captions.vtt
+  subtitle-shift --force --offset 2s --output corrected.srt captions.srt
+
+Advanced usage:
+  Use h, m, s or ms; combine components, for example 1h2m3.125s.
+  Seconds allow up to three decimal places. A single leading + or - applies
+  to the entire duration. A bare 0 is valid; other values require units.
+  Value options also accept --name=value. Options must precede the input.
+  Use -- before an input filename beginning with -, for example:
+    subtitle-shift --offset 1s -- -captions.srt
+  Use --negative-policy error to reject any time moved below zero.
+  Input must be a readable regular UTF-8 .srt or .vtt file, at most
+  16 MiB, with consistent LF or CRLF line endings. Use supported SRT
+  or WebVTT timing from zero through 99 hours, 59 minutes, 59.999 seconds.
+  Subtitle data is read from and saved to files. Quote filenames
+  containing spaces in your shell.
+
+Exit codes:
+  0  Success, help or version
+  1  Processing or file operation failed
+  2  Invalid command or options
+`
+
 func TestExecutable(t *testing.T) {
 	buildDir := os.Getenv("SUBTITLE_SHIFT_CI_BINARY_DIR")
 	suffix := ""
@@ -451,10 +535,7 @@ func TestExecutable(t *testing.T) {
 	}
 	t.Run("help version usage and missing input", func(t *testing.T) {
 		requireSummary(t, invoke(t, program, "--version"), "subtitle-shift dev\n")
-		help := invoke(t, program, "--help")
-		if help.status != 0 || help.stderr != "" || !strings.Contains(help.stdout, "Exit codes:\n  0  Success, help or version") {
-			t.Fatalf("help: %+v", help)
-		}
+		requireSummary(t, invoke(t, program, "--help"), expectedHelp)
 		requireFailure(t, invoke(t, program, "--offset=2s", "missing.srt"), 1, "missing.srt")
 		requireFailure(t, invoke(t, program, "--unknown"), 2, "Unknown option")
 		requireFailure(t, invoke(t, program, "--offset=bogus", "missing.srt"), 2, "Invalid timing adjustment.\n\nUse a value such as:")
@@ -500,7 +581,7 @@ func TestExecutable(t *testing.T) {
 		requireAbsent(t, filepath.Join(dir, "captions-shifted.vtt"))
 		requireSummary(t, invoke(t, program, "--offset=-9223372036854775808ms", "--output=empty.vtt", "captions.vtt"),
 			expectedSummary("captions.vtt", "empty.vtt", "WebVTT", "Subtitles moved 9223372036854775.808 seconds earlier (-9223372036854775808 ms).", 3, 0, 0, 3,
-				"\n3 entries were removed because they would have finished\nbefore or exactly when the video begins.\n"+emptyVTT))
+				"\n3 entries were removed because they would have finished\nbefore or exactly when the video begins.\n"+allRemovedVTT))
 		requireContents(t, filepath.Join(dir, "empty.vtt"), strings.TrimSuffix(vttHeader, "\n"))
 		requireContents(t, filepath.Join(dir, "captions.vtt"), before)
 		requireNoStage(t, dir)
