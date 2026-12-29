@@ -17,6 +17,28 @@ type Result struct {
 	Input, Retained, Removed, Clipped int
 }
 
+var ErrEmptySRT = errors.New("SRT has no cues")
+var ErrAllSRTRemoved = errors.New("adjustment removes all SRT cues")
+
+// StructureError locates a structural problem without carrying subtitle text.
+type StructureError struct {
+	Entry, Line int
+	Problem     string
+}
+
+func (e *StructureError) Error() string { return fmt.Sprintf("line %d: %s", e.Line, e.Problem) }
+
+// AdjustmentError locates the entry whose timing could not be adjusted.
+type AdjustmentError struct {
+	Entry, Line int
+	Err         error
+}
+
+func (e *AdjustmentError) Error() string {
+	return fmt.Sprintf("cue %d (line %d): %v", e.Entry, e.Line, e.Err)
+}
+func (e *AdjustmentError) Unwrap() error { return e.Err }
+
 type block struct {
 	start, end, next int // Content excludes the line endings after its last line.
 	line             int
@@ -87,7 +109,7 @@ func Transform(data []byte, format string, offset int64, policy string) (Result,
 		r.pos = 3
 	}
 	if vtt && r.pos == len(data) {
-		return Result{}, errors.New("line 1: missing WEBVTT header")
+		return Result{}, lineError(1, "missing WEBVTT header")
 	}
 	var result Result
 	var edits []cueEdit
@@ -114,10 +136,10 @@ func Transform(data []byte, format string, offset int64, policy string) (Result,
 
 		edit, start, end, err := parseCue(b, content, r.newline, vtt)
 		if err != nil {
-			return Result{}, err
+			return Result{}, withEntry(err, result.Input+1)
 		}
 		if vtt && start < previousStart {
-			return Result{}, lineError(b.line, "WebVTT cue start decreases")
+			return Result{}, &StructureError{Entry: result.Input + 1, Line: b.line, Problem: "WebVTT cue start decreases"}
 		}
 		previousStart = start
 		result.Input++
@@ -127,7 +149,7 @@ func Transform(data []byte, format string, offset int64, policy string) (Result,
 		}
 		edit.shift, err = timing.Shift(start, end, offset, policy)
 		if err != nil {
-			return Result{}, fmt.Errorf("cue %d (line %d): %w", result.Input, b.line, err)
+			return Result{}, &AdjustmentError{Entry: result.Input, Line: b.line, Err: err}
 		}
 		if edit.shift.Removed {
 			result.Removed++
@@ -142,9 +164,9 @@ func Transform(data []byte, format string, offset int64, policy string) (Result,
 	}
 	if !vtt && result.Retained == 0 {
 		if result.Input == 0 {
-			return Result{}, errors.New("SRT has no cues")
+			return Result{}, ErrEmptySRT
 		}
-		return Result{}, errors.New("adjustment removes all SRT cues")
+		return Result{}, ErrAllSRTRemoved
 	}
 	if offset == 0 || result.Input == 0 {
 		result.Data = bytes.Clone(data)
@@ -187,7 +209,14 @@ func render(data string, edits []cueEdit, vtt, removed bool, lastKeptEnd, lastBl
 }
 
 func lineError(line int, problem string) error {
-	return fmt.Errorf("line %d: %s", line, problem)
+	return &StructureError{Line: line, Problem: problem}
+}
+
+func withEntry(err error, entry int) error {
+	if structure, ok := err.(*StructureError); ok {
+		structure.Entry = entry
+	}
+	return err
 }
 
 func parseCue(b block, content, newline string, vtt bool) (cueEdit, int64, int64, error) {

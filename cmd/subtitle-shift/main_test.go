@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -39,8 +40,8 @@ func requireFailure(t *testing.T, result commandResult, status int, diagnostic s
 		t.Fatalf("status = %d, stdout = %q, stderr = %q, want status %d and stderr containing %q",
 			result.status, result.stdout, result.stderr, status, diagnostic)
 	}
-	if strings.Contains(result.stderr, "synthetic dialogue") {
-		t.Fatal("diagnostic exposed subtitle dialogue")
+	if strings.Contains(result.stderr, "synthetic dialogue") || strings.Contains(result.stderr, "Completed successfully") {
+		t.Fatal("failure displayed subtitle dialogue or a success heading")
 	}
 }
 
@@ -49,6 +50,34 @@ func requireSummary(t *testing.T, result commandResult, want string) {
 	if result != (commandResult{0, want, ""}) {
 		t.Fatalf("got %+v, want stdout %q, empty stderr and status 0", result, want)
 	}
+}
+
+const oneShortened = "\n1 of the 2 entries kept was shortened because it would\nhave started before the beginning of the video.\n"
+const oneRemoved = "\n1 entry was removed because it would have finished\nbefore or exactly when the video begins.\n"
+const twoRemoved = "\n2 entries were removed because they would have finished\nbefore or exactly when the video begins.\n"
+const emptyVTT = "\nThe WebVTT output is valid and contains no subtitle entries.\n"
+const identicalCopy = "No timing change (0 ms). The output is an identical copy."
+
+func expectedSummary(input, output, format, adjustment string, total, kept, shortened, removed int, explanations string) string {
+	return fmt.Sprintf(`Subtitle Shift - Completed successfully
+
+Files
+  Original file: %q
+  Output file:   %q
+  Format:        %s
+  Output saved.
+
+Timing adjustment
+  %s
+
+Results
+  Total entries in original file: %d
+  Entries kept:                   %d
+  Entries shortened:              %d
+  Entries removed:                %d
+%s
+The original file was not changed.
+`, input, output, format, adjustment, total, kept, shortened, removed, explanations)
 }
 
 func writeFixture(t *testing.T, path, content string) {
@@ -95,7 +124,7 @@ func TestInformationalAndUsage(t *testing.T) {
 		args []string
 		text string
 	}{
-		{[]string{"--help"}, "Usage: subtitle-shift [options] <input-file>\n"},
+		{[]string{"--help"}, "Subtitle Shift - Move subtitles earlier or later in a video.\n"},
 		{[]string{"--version"}, "subtitle-shift dev\n"},
 	} {
 		var stdout, stderr bytes.Buffer
@@ -109,23 +138,26 @@ func TestInformationalAndUsage(t *testing.T) {
 		args []string
 		diag string
 	}{
-		{"no arguments", nil, "input and --offset are required"},
-		{"no input", []string{"--offset", "1s"}, "input and --offset are required"},
-		{"no offset", []string{"file.srt"}, "input and --offset are required"},
-		{"missing value", []string{"--offset", "--", "file.srt"}, "missing value: --offset"},
-		{"bad offset", []string{"--offset", "1.0001s", "file.srt"}, "invalid offset"},
-		{"duration overflow", []string{"--offset=9223372036854775808ms", "file.srt"}, "invalid offset: millisecond arithmetic overflow"},
-		{"duplicate", []string{"--offset", "0", "--offset=1s", "file.srt"}, "duplicate option: --offset"},
-		{"conflicting", []string{"--help", "--version"}, "must be standalone"},
-		{"version with input", []string{"--version", "file.srt"}, "must be standalone"},
-		{"multiple inputs", []string{"--offset", "0", "a.srt", "b.srt"}, "exactly one input"},
-		{"option after input", []string{"--offset", "0", "file.srt", "--force"}, "options must precede"},
-		{"dash filename without terminator", []string{"--offset", "-1s", "-file.srt"}, "unknown option"},
-		{"unknown option", []string{"--unsupported"}, "unknown option"},
-		{"unexpected value", []string{"--force=true"}, "unexpected option value"},
-		{"unknown policy", []string{"--offset=0", "--negative-policy=ignore", "file.srt"}, "invalid negative policy"},
-		{"unsupported extension", []string{"--offset=0", "file.txt"}, "unsupported input extension"},
-		{"mismatched extension", []string{"--offset=0", "--output=out.srt", "file.vtt"}, "output extension must match input"},
+		{"no arguments", nil, "An input file and --offset are required"},
+		{"no input", []string{"--offset", "1s"}, "An input file and --offset are required"},
+		{"no offset", []string{"file.srt"}, "An input file and --offset are required"},
+		{"empty filename", []string{"--offset=0", ""}, "The input filename must not be empty"},
+		{"misplaced terminator", []string{"--offset=0", "file.srt", "--"}, "The -- terminator must precede the input"},
+		{"empty value", []string{"--output=", "--offset=0", "file.srt"}, "Option --output requires a value"},
+		{"missing value", []string{"--offset", "--", "file.srt"}, "Option --offset requires a value"},
+		{"bad offset", []string{"--offset", "1.0001s", "file.srt"}, "Invalid timing adjustment."},
+		{"duration overflow", []string{"--offset=9223372036854775808ms", "file.srt"}, "Timing adjustment is outside the supported range."},
+		{"duplicate", []string{"--offset", "0", "--offset=1s", "file.srt"}, "Option --offset can only be supplied once"},
+		{"conflicting", []string{"--help", "--version"}, "Use --help or --version on its own"},
+		{"version with input", []string{"--version", "file.srt"}, "Use --help or --version on its own"},
+		{"multiple inputs", []string{"--offset", "0", "a.srt", "b.srt"}, "Exactly one input file is required"},
+		{"option after input", []string{"--offset", "0", "file.srt", "--force"}, "Options must precede"},
+		{"dash filename without terminator", []string{"--offset", "-1s", "-file.srt"}, "Unknown option"},
+		{"Unknown option", []string{"--unsupported"}, "Unknown option"},
+		{"unexpected value", []string{"--force=true"}, "Option --force does not take a value"},
+		{"unknown policy", []string{"--offset=0", "--negative-policy=ignore", "file.srt"}, "Use clip or error for --negative-policy"},
+		{"unsupported extension", []string{"--offset=0", "file.txt"}, "The input file must have a .srt or .vtt extension"},
+		{"mismatched extension", []string{"--offset=0", "--output=out.srt", "file.vtt"}, "The output extension must match the input extension"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
@@ -143,31 +175,33 @@ func TestTransformations(t *testing.T) {
 	vttZero := "\xef\xbb\xbfWEBVTT example\r\n\r\none\r\n00:00:01.000 --> 00:03.000 align:start\r\n<i>café</i>"
 	srtZero := "\xef\xbb\xbf" + strings.ReplaceAll(strings.TrimSuffix(srt, "\n"), "\n", "\r\n")
 	for _, tc := range []struct {
-		name, input, output, before, after, format   string
-		flags                                        []string
-		offset, original, retained, clipped, removed int
+		name, input, output, before, after, format string
+		flags                                      []string
+		adjustment                                 string
+		original, retained, clipped, removed       int
+		explanations                               string
 	}{
 		{"SRT positive and default", filepath.Join("sub", "captions.SRT"), filepath.Join("sub", "captions-shifted.SRT"),
 			srt + "\n" + overlapSRT, shiftedSRT + "\n99\n00:00:04,000 --> 00:00:06,000\nlater\n", "SRT",
-			[]string{"--offset", "+2s"}, 2000, 2, 2, 0, 0},
+			[]string{"--offset", "+2s"}, "Subtitles moved 2 seconds later (+2000 ms).", 2, 2, 0, 0, ""},
 		{"SRT negative clip and renumber", "captions.srt", "out.SRT",
 			negativeSRT, "1\n00:00:00,000 --> 00:00:01,750\nsynthetic dialogue\nsecond line\n\n2\n00:00:00,750 --> 00:00:02,750\nlater\n", "SRT",
-			[]string{"--output=out.SRT", "--offset", "-1250ms", "--negative-policy=clip"}, -1250, 3, 2, 1, 1},
+			[]string{"--output=out.SRT", "--offset", "-1250ms", "--negative-policy=clip"}, "Subtitles moved 1.25 seconds earlier (-1250 ms).", 3, 2, 1, 1, oneShortened + oneRemoved},
 		{"WebVTT positive and hour expansion", filepath.Join("sub", "captions.VTT"), "out.vtt",
 			vttHeader + "one\n59:58.125 --> 59:59.125 align:start\nsynthetic dialogue\n", vttHeader + "one\n59:59.625 --> 01:00:00.625 align:start\nsynthetic dialogue\n", "WebVTT",
-			[]string{"--offset=1.5s", "--output", "out.vtt"}, 1500, 1, 1, 0, 0},
+			[]string{"--offset=1.5s", "--output", "out.vtt"}, "Subtitles moved 1.5 seconds later (+1500 ms).", 1, 1, 0, 0, ""},
 		{"WebVTT negative and overlaps", "-captions.vtt", "-captions-shifted.vtt",
 			vttHeader + "discard\n00:00.100 --> 00:01.500\nremove\n\n" + overlapVTT,
 			vttHeader + "one\n00:00.000 --> 00:01.500 align:start\nsynthetic dialogue\n\n" + "two\n00:00.500 --> 00:02.500\nlater\n", "WebVTT",
-			[]string{"--offset=-1.5s", "--"}, -1500, 3, 2, 1, 1},
+			[]string{"--offset=-1.5s", "--"}, "Subtitles moved 1.5 seconds earlier (-1500 ms).", 3, 2, 1, 1, oneShortened + oneRemoved},
 		{"SRT zero", "captions.srt", "captions-shifted.srt", srtZero, srtZero, "SRT",
-			[]string{"--offset", "0"}, 0, 1, 1, 0, 0},
+			[]string{"--offset", "0"}, identicalCopy, 1, 1, 0, 0, ""},
 		{"WebVTT zero", "captions.vtt", "captions-shifted.vtt", vttZero, vttZero, "WebVTT",
-			[]string{"--offset", "-0ms"}, 0, 1, 1, 0, 0},
+			[]string{"--offset", "-0ms"}, identicalCopy, 1, 1, 0, 0, ""},
 		{"WebVTT cue-free input", "captions.vtt", "captions-shifted.vtt", "WEBVTT\n", "WEBVTT\n", "WebVTT",
-			[]string{"--offset", "1s"}, 1000, 0, 0, 0, 0},
+			[]string{"--offset", "1s"}, "Subtitles moved 1 second later (+1000 ms).", 0, 0, 0, 0, emptyVTT},
 		{"WebVTT removes all", "captions.vtt", "captions-shifted.vtt", "WEBVTT\n\n" + overlapVTT, "WEBVTT\n", "WebVTT",
-			[]string{"--offset=-4s"}, -4000, 2, 0, 0, 2},
+			[]string{"--offset=-4s"}, "Subtitles moved 4 seconds earlier (-4000 ms).", 2, 0, 0, 2, twoRemoved + emptyVTT},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Chdir(t.TempDir())
@@ -176,9 +210,8 @@ func TestTransformations(t *testing.T) {
 			}
 			writeFixture(t, tc.input, tc.before)
 			result := call(append(tc.flags, tc.input)...)
-			requireSummary(t, result, fmt.Sprintf(
-				"Input: %q\nOutput: %q\nFormat: %s\nOffset: %d ms\nInput cues: %d\nRetained cues: %d\nClipped cues: %d\nRemoved cues: %d\n",
-				tc.input, tc.output, tc.format, tc.offset, tc.original, tc.retained, tc.clipped, tc.removed))
+			requireSummary(t, result, expectedSummary(tc.input, tc.output, tc.format, tc.adjustment,
+				tc.original, tc.retained, tc.clipped, tc.removed, tc.explanations))
 			requireContents(t, tc.output, tc.after)
 			requireContents(t, tc.input, tc.before)
 			requireNoStage(t, filepath.Dir(tc.output))
@@ -190,18 +223,20 @@ func TestProcessingFailures(t *testing.T) {
 	for _, tc := range []struct {
 		name, ext, data, offset, policy, diag string
 	}{
+		{"empty file", ".srt", "", "0", "clip", "empty input"},
+		{"standalone CR", ".srt", srt + "\r", "0", "clip", "standalone carriage return"},
 		{"invalid UTF-8", ".srt", srt + "\xff", "0", "clip", "invalid UTF-8"},
-		{"malformed SRT", ".srt", strings.Replace(srt, ",000", ",9999", 1), "0", "clip", "line 2: invalid cue start timestamp"},
+		{"malformed SRT", ".srt", strings.Replace(srt, ",000", ",9999", 1), "0", "clip", "entry 1, line 2: invalid cue start timestamp"},
 		{"unsupported SRT", ".srt", strings.Replace(srt, "03,000", "03,000 X1:6", 1), "0", "clip", "unsupported SRT timing extension"},
 		{"unsupported WebVTT", ".vtt", "WEBVTT\n\n00:01.000 --> 00:03.000\nsynthetic dialogue <00:02.000>\n",
 			"0", "clip", "inline timestamp"},
 		{"content mismatch", ".vtt", srt, "0", "clip", "invalid WEBVTT header"},
 		{"mixed line endings", ".srt", strings.Replace(srt, "\n", "\r\n", 1), "0", "clip", "mixed line endings"},
-		{"negative endpoint", ".srt", srt, "-1001ms", "error", "cue 1 (line 1): negative timestamp"},
-		{"endpoint addition overflow", ".srt", srt, "9223372036854775807ms", "clip", "overflow"},
-		{"above timestamp limit", ".srt", srt, "100h", "clip", "timestamp exceeds supported range"},
-		{"originally cue-free SRT", ".srt", "\n\n", "0", "clip", "SRT has no cues"},
-		{"all cues removed", ".srt", srt, "-3s", "clip", "adjustment removes all SRT cues"},
+		{"negative endpoint", ".srt", srt, "-1001ms", "error", "entry 1 (line 1) would have a time before zero"},
+		{"endpoint addition overflow", ".srt", srt, "9223372036854775807ms", "clip", "outside the signed millisecond range"},
+		{"above timestamp limit", ".srt", srt, "100h", "clip", "beyond 99 hours, 59 minutes, 59.999 seconds"},
+		{"originally cue-free SRT", ".srt", "\n\n", "0", "clip", "must contain at least one subtitle entry"},
+		{"all cues removed", ".srt", srt, "-3s", "clip", "This adjustment would remove every SRT entry"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Chdir(t.TempDir())
@@ -225,7 +260,7 @@ func TestInputByteLimit(t *testing.T) {
 	exact := prefix + strings.Repeat("x", subtitle.MaxInputBytes-len(prefix))
 	writeFixture(t, "input.srt", exact)
 	requireSummary(t, call("--offset=0", "input.srt"),
-		"Input: \"input.srt\"\nOutput: \"input-shifted.srt\"\nFormat: SRT\nOffset: 0 ms\nInput cues: 1\nRetained cues: 1\nClipped cues: 0\nRemoved cues: 0\n")
+		expectedSummary("input.srt", "input-shifted.srt", "SRT", identicalCopy, 1, 1, 0, 0, ""))
 	requireContents(t, "input-shifted.srt", exact)
 	writeFixture(t, "input.srt", exact+"x")
 	requireFailure(t, call("--offset=0", "--force", "input.srt"), 1, "input exceeds 16 MiB")
@@ -241,13 +276,13 @@ func TestFilesystemProtection(t *testing.T) {
 		output           string
 		check            func(*testing.T)
 	}{
-		{"direct alias", "destination refers to the input file", nil, "input.srt", nil},
-		{"hard-link alias", "destination refers to the input file", func(t *testing.T) {
+		{"direct alias", "refers to the original input file", nil, "input.srt", nil},
+		{"hard-link alias", "refers to the original input file", func(t *testing.T) {
 			if err := os.Link("input.srt", "link.srt"); err != nil {
 				t.Fatal(err)
 			}
 		}, "link.srt", func(t *testing.T) { requireContents(t, "link.srt", srt) }},
-		{"symlink alias", "not an eligible regular file", func(t *testing.T) {
+		{"symlink alias", "Symbolic links and other unsupported output file types are rejected.", func(t *testing.T) {
 			if err := os.Symlink("input.srt", "link.srt"); err != nil {
 				if runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314)) {
 					t.Skipf("NOT RUN: native symlink creation unavailable: %v", err)
@@ -259,7 +294,7 @@ func TestFilesystemProtection(t *testing.T) {
 				t.Fatalf("symlink target = %q, error = %v", target, err)
 			}
 		}},
-		{"directory destination", "not an eligible regular file", func(t *testing.T) {
+		{"directory destination", "Symbolic links and other unsupported output file types are rejected.", func(t *testing.T) {
 			if err := os.Mkdir("out.srt", 0700); err != nil {
 				t.Fatal(err)
 			}
@@ -279,6 +314,11 @@ func TestFilesystemProtection(t *testing.T) {
 				tc.setup(t)
 			}
 			requireFailure(t, call("--offset=2s", "--force", "--output="+tc.output, "input.srt"), 1, tc.diagnostic)
+			unforced := call("--offset=2s", "--output="+tc.output, "input.srt")
+			requireFailure(t, unforced, 1, tc.diagnostic)
+			if strings.Contains(unforced.stderr, "use --force to overwrite") {
+				t.Fatal("ineligible output received overwrite guidance")
+			}
 			requireContents(t, "input.srt", srt)
 			if tc.check != nil {
 				tc.check(t)
@@ -288,7 +328,7 @@ func TestFilesystemProtection(t *testing.T) {
 	}
 	t.Run("missing input", func(t *testing.T) {
 		t.Chdir(t.TempDir())
-		requireFailure(t, call("--offset=0", "missing.srt"), 1, "input: \"")
+		requireFailure(t, call("--offset=0", "missing.srt"), 1, "Cannot read original file \"missing.srt\"")
 		requireAbsent(t, "missing-shifted.srt")
 		requireNoStage(t, ".")
 	})
@@ -296,10 +336,11 @@ func TestFilesystemProtection(t *testing.T) {
 		t.Chdir(t.TempDir())
 		writeFixture(t, "input.srt", srt)
 		writeFixture(t, "input-shifted.srt", "old destination")
-		requireFailure(t, call("--offset=2s", "input.srt"), 1, "Use --force")
+		requireFailure(t, call("--offset=2s", "input.srt"), 1,
+			"subtitle-shift: Output file \"input-shifted.srt\" already exists.\n\nChoose a different output filename using --output,\nor use --force to overwrite the existing output file.\n")
 		requireContents(t, "input-shifted.srt", "old destination")
 		requireSummary(t, call("--offset=2s", "--force", "input.srt"),
-			"Input: \"input.srt\"\nOutput: \"input-shifted.srt\"\nFormat: SRT\nOffset: 2000 ms\nInput cues: 1\nRetained cues: 1\nClipped cues: 0\nRemoved cues: 0\n")
+			expectedSummary("input.srt", "input-shifted.srt", "SRT", "Subtitles moved 2 seconds later (+2000 ms).", 1, 1, 0, 0, ""))
 		requireContents(t, "input-shifted.srt", shiftedSRT)
 		requireContents(t, "input.srt", srt)
 		requireNoStage(t, ".")
@@ -307,19 +348,21 @@ func TestFilesystemProtection(t *testing.T) {
 }
 
 func TestPublicationOutcomeDiagnostics(t *testing.T) {
+	const saveFailure = "Could not save output file \"input-shifted.srt\": publication denied.\n\nCheck available space and access, then try again."
+	const cleanupFailure = "Could not remove temporary file \".subtitle-shift-test\": cleanup denied. It may remain."
+	saveErr := &protectedfs.Error{Phase: protectedfs.Publication, Err: errors.New("publication denied")}
+	cleanupErr := &protectedfs.Error{Phase: protectedfs.Cleanup, Err: &os.PathError{
+		Op: "remove", Path: ".subtitle-shift-test", Err: errors.New("cleanup denied"),
+	}}
 	for _, tc := range []struct {
 		name, diagnostic string
 		published        bool
 		err              error
 	}{
-		{"publication failure", "subtitle-shift: publication: denied\n", false,
-			&protectedfs.Error{Phase: protectedfs.Publication, Err: errors.New("denied")}},
-		{"publication and cleanup failure", "subtitle-shift: publication: denied\nstage cleanup: denied\n", false,
-			errors.Join(&protectedfs.Error{Phase: protectedfs.Publication, Err: errors.New("denied")},
-				&protectedfs.Error{Phase: protectedfs.Cleanup, Err: errors.New("denied")})},
-		{"published with cleanup failure", "subtitle-shift: output published to \"input-shifted.srt\", but stage cleanup: denied\n", true,
-			&protectedfs.Error{Phase: protectedfs.Cleanup, Err: errors.New("denied")}},
-		{"missing publication confirmation", "subtitle-shift: publication did not complete\n", false, nil},
+		{"publication failure", saveFailure, false, saveErr},
+		{"publication and cleanup failure", saveFailure + "\n\n" + cleanupFailure, false, errors.Join(saveErr, cleanupErr)},
+		{"published with cleanup failure", "Output was saved to \"input-shifted.srt\", but the operation did not finish successfully.\n\n" + cleanupFailure, true, cleanupErr},
+		{"missing publication confirmation", "Output publication did not complete.", false, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
@@ -327,8 +370,9 @@ func TestPublicationOutcomeDiagnostics(t *testing.T) {
 				return protectedfs.Outcome{Published: tc.published}, tc.err
 			}
 			status := run([]string{"--offset=0", "input.srt"}, &stdout, &stderr, shift)
-			if result := (commandResult{status, stdout.String(), stderr.String()}); result != (commandResult{1, "", tc.diagnostic}) {
-				t.Fatalf("got %+v, want status 1, empty stdout and stderr %q", result, tc.diagnostic)
+			want := commandResult{1, "", "subtitle-shift: " + tc.diagnostic + "\n"}
+			if got := (commandResult{status, stdout.String(), stderr.String()}); got != want {
+				t.Fatalf("got %+v, want %+v", got, want)
 			}
 		})
 	}
@@ -343,12 +387,20 @@ func TestOutputWriteFailure(t *testing.T) {
 	writeFixture(t, "input.srt", srt)
 	var stderr bytes.Buffer
 	status := run([]string{"--offset=2s", "input.srt"}, brokenOutput{}, &stderr, protectedfs.Shift)
-	if status != 1 || !strings.Contains(stderr.String(), "output published to \"input-shifted.srt\", but writing the summary failed") {
+	if status != 1 || !strings.Contains(stderr.String(), "Output was saved to \"input-shifted.srt\", but the summary could not be displayed") {
 		t.Fatalf("status = %d, stderr = %q", status, &stderr)
 	}
 	requireContents(t, "input-shifted.srt", shiftedSRT)
 	requireContents(t, "input.srt", srt)
 	requireNoStage(t, ".")
+
+	for _, option := range []string{"--help", "--version"} {
+		stderr.Reset()
+		if status := run([]string{option}, brokenOutput{}, &stderr, nil); status != 1 ||
+			stderr.String() != "subtitle-shift: Could not write to stdout: io: read/write on closed pipe.\n" {
+			t.Fatalf("%s: status %d, stderr %q", option, status, stderr.String())
+		}
+	}
 }
 
 func TestExecutable(t *testing.T) {
@@ -400,11 +452,12 @@ func TestExecutable(t *testing.T) {
 	t.Run("help version usage and missing input", func(t *testing.T) {
 		requireSummary(t, invoke(t, program, "--version"), "subtitle-shift dev\n")
 		help := invoke(t, program, "--help")
-		if help.status != 0 || help.stderr != "" || !strings.Contains(help.stdout, "Exit codes: 0 success") {
+		if help.status != 0 || help.stderr != "" || !strings.Contains(help.stdout, "Exit codes:\n  0  Success, help or version") {
 			t.Fatalf("help: %+v", help)
 		}
 		requireFailure(t, invoke(t, program, "--offset=2s", "missing.srt"), 1, "missing.srt")
-		requireFailure(t, invoke(t, program, "--unknown"), 2, "unknown option")
+		requireFailure(t, invoke(t, program, "--unknown"), 2, "Unknown option")
+		requireFailure(t, invoke(t, program, "--offset=bogus", "missing.srt"), 2, "Invalid timing adjustment.\n\nUse a value such as:")
 		requireAbsent(t, filepath.Join(dir, "missing-shifted.srt"))
 		requireNoStage(t, dir)
 	})
@@ -413,22 +466,22 @@ func TestExecutable(t *testing.T) {
 		const output = "-captions file-shifted.srt"
 		writeFixture(t, filepath.Join(dir, input), srt)
 		requireSummary(t, invoke(t, program, "--offset", "+2s", "--", input),
-			"Input: \"-captions file.srt\"\nOutput: \"-captions file-shifted.srt\"\nFormat: SRT\nOffset: 2000 ms\nInput cues: 1\nRetained cues: 1\nClipped cues: 0\nRemoved cues: 0\n")
+			expectedSummary(input, output, "SRT", "Subtitles moved 2 seconds later (+2000 ms).", 1, 1, 0, 0, ""))
 		requireContents(t, filepath.Join(dir, output), shiftedSRT)
 		requireNoStage(t, dir)
 
-		requireFailure(t, invoke(t, program, "--offset=0", "--", input), 1, "Use --force")
+		requireFailure(t, invoke(t, program, "--offset=0", "--", input), 1, "or use --force to overwrite the existing output file.")
 		requireContents(t, filepath.Join(dir, output), shiftedSRT)
-		requireFailure(t, invoke(t, program, "--offset=-2s", "--negative-policy=error", "--force", "--", input), 1, "negative timestamp")
+		requireFailure(t, invoke(t, program, "--offset=-2s", "--negative-policy=error", "--force", "--", input), 1, "would have a time before zero")
 		requireContents(t, filepath.Join(dir, output), shiftedSRT)
-		requireFailure(t, invoke(t, program, "--offset=-2s", "--negative-policy=error", "--output=absent.srt", "--", input), 1, "negative timestamp")
+		requireFailure(t, invoke(t, program, "--offset=-2s", "--negative-policy=error", "--output=absent.srt", "--", input), 1, "would have a time before zero")
 		requireAbsent(t, filepath.Join(dir, "absent.srt"))
 		requireNoStage(t, dir)
 
 		requireSummary(t, invoke(t, program, "--offset=0", "--force", "--", input),
-			"Input: \"-captions file.srt\"\nOutput: \"-captions file-shifted.srt\"\nFormat: SRT\nOffset: 0 ms\nInput cues: 1\nRetained cues: 1\nClipped cues: 0\nRemoved cues: 0\n")
+			expectedSummary(input, output, "SRT", identicalCopy, 1, 1, 0, 0, ""))
 		requireContents(t, filepath.Join(dir, output), srt)
-		requireFailure(t, invoke(t, program, "--offset=2s", "--force", "--output=./"+input, "--", input), 1, "destination refers to the input file")
+		requireFailure(t, invoke(t, program, "--offset=2s", "--force", "--output=./"+input, "--", input), 1, "refers to the original input file")
 		requireContents(t, filepath.Join(dir, input), srt)
 		requireContents(t, filepath.Join(dir, output), srt)
 		requireNoStage(t, dir)
@@ -441,10 +494,137 @@ func TestExecutable(t *testing.T) {
 			"two\n00:00.500 --> 00:02.500\nlater\n"
 		writeFixture(t, filepath.Join(dir, "captions.vtt"), before)
 		requireSummary(t, invoke(t, program, "--offset", "-1.5s", "--output", "corrected file.vtt", "captions.vtt"),
-			"Input: \"captions.vtt\"\nOutput: \"corrected file.vtt\"\nFormat: WebVTT\nOffset: -1500 ms\nInput cues: 3\nRetained cues: 2\nClipped cues: 1\nRemoved cues: 1\n")
+			expectedSummary("captions.vtt", "corrected file.vtt", "WebVTT", "Subtitles moved 1.5 seconds earlier (-1500 ms).", 3, 2, 1, 1, oneShortened+oneRemoved))
 		requireContents(t, filepath.Join(dir, "corrected file.vtt"), after)
 		requireContents(t, filepath.Join(dir, "captions.vtt"), before)
 		requireAbsent(t, filepath.Join(dir, "captions-shifted.vtt"))
+		requireSummary(t, invoke(t, program, "--offset=-9223372036854775808ms", "--output=empty.vtt", "captions.vtt"),
+			expectedSummary("captions.vtt", "empty.vtt", "WebVTT", "Subtitles moved 9223372036854775.808 seconds earlier (-9223372036854775808 ms).", 3, 0, 0, 3,
+				"\n3 entries were removed because they would have finished\nbefore or exactly when the video begins.\n"+emptyVTT))
+		requireContents(t, filepath.Join(dir, "empty.vtt"), strings.TrimSuffix(vttHeader, "\n"))
+		requireContents(t, filepath.Join(dir, "captions.vtt"), before)
 		requireNoStage(t, dir)
 	})
+}
+
+func TestDescribeAdjustment(t *testing.T) {
+	for _, tc := range []struct {
+		offset int64
+		want   string
+	}{
+		{math.MinInt64, "Subtitles moved 9223372036854775.808 seconds earlier (-9223372036854775808 ms)."},
+		{math.MaxInt64, "Subtitles moved 9223372036854775.807 seconds later (+9223372036854775807 ms)."},
+		{-1, "Subtitles moved 0.001 seconds earlier (-1 ms)."},
+		{1, "Subtitles moved 0.001 seconds later (+1 ms)."},
+		{-1000, "Subtitles moved 1 second earlier (-1000 ms)."},
+		{1010, "Subtitles moved 1.01 seconds later (+1010 ms)."},
+		{0, identicalCopy},
+	} {
+		if got := describeAdjustment(tc.offset); got != tc.want {
+			t.Errorf("offset %d: got %q, want %q", tc.offset, got, tc.want)
+		}
+	}
+}
+
+func TestSummaryEntryGrammar(t *testing.T) {
+	const vtt = "WEBVTT\n\n"
+	const first = "00:00.250 --> 00:03.000\nfirst\n"
+	const second = "00:00.500 --> 00:04.000\nsecond\n"
+	for _, tc := range []struct {
+		name, before, after, explanation string
+		kept                             int
+	}{
+		{"only entry", vtt + first, vtt + "00:00.000 --> 00:02.000\nfirst\n",
+			"\nThe only entry kept was shortened because it would\nhave started before the beginning of the video.\n", 1},
+		{"multiple shortened", vtt + first + "\n" + second,
+			vtt + "00:00.000 --> 00:02.000\nfirst\n\n00:00.000 --> 00:03.000\nsecond\n",
+			"\n2 of the 2 entries kept were shortened because they would\nhave started before the beginning of the video.\n", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			writeFixture(t, "input.vtt", tc.before)
+			requireSummary(t, call("--offset=-1s", "input.vtt"),
+				expectedSummary("input.vtt", "input-shifted.vtt", "WebVTT",
+					"Subtitles moved 1 second earlier (-1000 ms).", tc.kept, tc.kept, tc.kept, 0, tc.explanation))
+			requireContents(t, "input.vtt", tc.before)
+			requireContents(t, "input-shifted.vtt", tc.after)
+			requireNoStage(t, ".")
+		})
+	}
+}
+
+func TestEscapedPaths(t *testing.T) {
+	input := "original \"name\"\n\t.srt"
+	output := "corrected \"name\"\n\t.srt"
+	const inputQuoted = `"original \"name\"\n\t.srt"`
+	const outputQuoted = `"corrected \"name\"\n\t.srt"`
+	args := []string{"--output", output, "--offset=0", input}
+
+	// Inject the outcome so the rendering contract is tested even on Windows,
+	// where these characters cannot occur in ordinary filenames.
+	var stdout, stderr bytes.Buffer
+	status := run(args, &stdout, &stderr, func(gotInput, gotOutput string, _ bool, _ int64, _ string) (protectedfs.Outcome, error) {
+		if gotInput != input || gotOutput != output {
+			t.Fatal("the processor must receive the original paths")
+		}
+		return protectedfs.Outcome{Published: true, Subtitle: subtitle.Result{Input: 1, Retained: 1}}, nil
+	})
+	requireSummary(t, commandResult{status, stdout.String(), stderr.String()},
+		expectedSummary(input, output, "SRT", identicalCopy, 1, 1, 0, 0, ""))
+	if !strings.Contains(stdout.String(), "Original file: "+inputQuoted) ||
+		!strings.Contains(stdout.String(), "Output file:   "+outputQuoted) {
+		t.Fatalf("unsafe paths in summary: %q", stdout.String())
+	}
+
+	stdout.Reset()
+	status = run(args, &stdout, &stderr, func(string, string, bool, int64, string) (protectedfs.Outcome, error) {
+		return protectedfs.Outcome{}, &protectedfs.Error{Phase: protectedfs.Destination, Err: protectedfs.ErrSameFile}
+	})
+	requireFailure(t, commandResult{status, stdout.String(), stderr.String()}, 1,
+		"The output file "+outputQuoted+" refers to the original input file.")
+}
+
+func TestDiagnosticCategoriesAndCauses(t *testing.T) {
+	const nativePath = `\\?\C:\private\test.srt`
+	denied := &os.PathError{Op: "open", Path: nativePath, Err: os.ErrPermission}
+	closeErr := &protectedfs.CloseError{Err: &os.PathError{Op: "close", Path: nativePath, Err: errors.New("close denied")}}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want []string
+	}{
+		{"read and close", &protectedfs.Error{Phase: protectedfs.Input, Err: errors.Join(denied, closeErr)},
+			[]string{`Cannot read original file "input.srt": permission denied.`, `Could not close original file "input.srt": close denied.`}},
+		{"input validation and close", &protectedfs.Error{Phase: protectedfs.Input, Err: errors.Join(subtitle.ErrInvalidUTF8, closeErr)},
+			[]string{"invalid UTF-8. Use a UTF-8 subtitle file.", "close denied"}},
+		{"destination identity", &protectedfs.Error{Phase: protectedfs.Destination, Err: protectedfs.ErrIdentity},
+			[]string{"Cannot verify that output file", "is separate from the original"}},
+		{"ineligible destination and close", &protectedfs.Error{Phase: protectedfs.Destination, Err: errors.Join(protectedfs.ErrIneligible, closeErr)},
+			[]string{"Symbolic links and other unsupported output file types are rejected.", "close denied"}},
+		{"stage preparation", &protectedfs.Error{Phase: protectedfs.Stage, Err: denied},
+			[]string{`Could not prepare output file "input-shifted.srt": permission denied.`}},
+		{"write and close", &protectedfs.Error{Phase: protectedfs.Write, Err: errors.Join(io.ErrShortWrite, closeErr)},
+			[]string{`Could not write output file "input-shifted.srt": short write.`, "could not close the file: close denied"}},
+		{"stage close", &protectedfs.Error{Phase: protectedfs.Close, Err: denied},
+			[]string{`Could not finish writing output file "input-shifted.srt": permission denied.`}},
+		{"publication collision", &protectedfs.Error{Phase: protectedfs.Publication, Err: &os.LinkError{Op: "link", Old: nativePath, New: nativePath, Err: os.ErrExist}},
+			[]string{`Could not save output file "input-shifted.srt" because that filename was already in use`}},
+		{"unknown joined with known", errors.Join(errors.New("unexpected\nexample"), &protectedfs.Error{Phase: protectedfs.Publication, Err: denied}),
+			[]string{`Could not complete the operation: unexpected\nexample.`, `Could not save output file "input-shifted.srt": permission denied.`}},
+		{"unknown existence cause", os.ErrExist, []string{"Could not complete the operation: file already exists."}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			status := run([]string{"--offset=0", "input.srt"}, &stdout, &stderr,
+				func(string, string, bool, int64, string) (protectedfs.Outcome, error) {
+					return protectedfs.Outcome{}, tc.err
+				})
+			for _, want := range tc.want {
+				requireFailure(t, commandResult{status, stdout.String(), stderr.String()}, 1, want)
+			}
+			if strings.Contains(stderr.String(), "private") || strings.Contains(stderr.String(), "use --force to overwrite") {
+				t.Fatalf("diagnostic exposed a native path or gave unsupported guidance: %q", stderr.String())
+			}
+		})
+	}
 }

@@ -3,7 +3,6 @@ package protectedfs
 
 import (
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -32,6 +31,19 @@ type Error struct {
 
 func (e *Error) Error() string { return string(e.Phase) + ": " + e.Err.Error() }
 func (e *Error) Unwrap() error { return e.Err }
+
+// CloseError distinguishes a close failure from the preceding read or write.
+type CloseError struct{ Err error }
+
+func (e *CloseError) Error() string { return "close: " + e.Err.Error() }
+func (e *CloseError) Unwrap() error { return e.Err }
+
+// OutputExistsError is returned after an existing output passes the eligibility
+// and identity checks. A publication-time collision alone does not establish this.
+type OutputExistsError struct{}
+
+func (*OutputExistsError) Error() string { return os.ErrExist.Error() }
+func (*OutputExistsError) Unwrap() error { return os.ErrExist }
 
 var (
 	ErrIneligible = errors.New("not an eligible regular file")
@@ -85,7 +97,7 @@ func shift(input, destination string, force bool, offset int64, policy string, o
 	}
 	source, inputID, err := readInput(input, ops)
 	if err != nil {
-		return Outcome{}, &Error{Input, fmt.Errorf("%q: %w", input, err)}
+		return Outcome{}, &Error{Input, err}
 	}
 	ext := filepath.Ext(input)
 	if !strings.EqualFold(filepath.Ext(destination), ext) {
@@ -137,7 +149,7 @@ func readInput(path string, ops operations) (subtitle.Input, fileID, error) {
 
 func withCloseError(err, closeErr error) error {
 	if closeErr != nil {
-		return errors.Join(err, fmt.Errorf("close: %w", closeErr))
+		return errors.Join(err, &CloseError{Err: closeErr})
 	}
 	return err
 }
@@ -167,7 +179,7 @@ func checkDestination(path, parent string, inputID fileID, force bool, ops opera
 		case id == inputID:
 			err = ErrSameFile
 		case !force:
-			err = os.ErrExist
+			err = &OutputExistsError{}
 		}
 	}
 	if err != nil {

@@ -12,6 +12,8 @@ const MaxTimestamp int64 = 359999999
 
 var ErrInvalid = errors.New("invalid duration")
 var ErrOverflow = errors.New("millisecond arithmetic overflow")
+var ErrNegative = errors.New("negative timestamp")
+var ErrTimestampRange = errors.New("timestamp exceeds supported range")
 
 // ParseDuration accepts only the restricted duration syntax in the specification.
 func ParseDuration(s string) (int64, error) {
@@ -132,7 +134,7 @@ func Shift(start, end, offset int64, policy string) (CueResult, error) {
 		return CueResult{}, e
 	}
 	if policy == "error" && (a < 0 || b < 0) {
-		return CueResult{}, errors.New("negative timestamp")
+		return CueResult{}, ErrNegative
 	}
 	if policy == "clip" && b <= 0 {
 		return CueResult{Removed: true}, nil
@@ -142,7 +144,7 @@ func Shift(start, end, offset int64, policy string) (CueResult, error) {
 		a = 0
 	}
 	if a > MaxTimestamp || b > MaxTimestamp {
-		return CueResult{}, errors.New("timestamp exceeds supported range")
+		return CueResult{}, ErrTimestampRange
 	}
 	return CueResult{Start: a, End: b, Clipped: clipped}, nil
 }

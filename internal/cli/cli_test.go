@@ -87,11 +87,28 @@ func TestInformationalText(t *testing.T) {
 	for _, fragment := range []string{
 		"subtitle-shift [options] <input-file>", "SRT", "WebVTT", "--offset", "--output",
 		"--negative-policy", "--force", "--help", "--version", "three decimal",
-		"clip", "any negative timestamp fails", "-shifted", "working directory",
-		"symlinks", "0 success", "1 processing error", "2 invalid usage", "Examples",
+		"before the corresponding speech, use a positive offset of 2s",
+		"Amount of time to move subtitles earlier or later (required).",
+		"Allow an existing output file to be overwritten.",
+		"a subtitle entry is removed if it would finish before or exactly when the video begins.",
+		"Symbolic links and other unsupported output file types are rejected.",
+		"Only eligible regular output files can be overwritten with --force.",
+		"The original file and any path referring to it are protected, even with --force.",
+		"With error, any adjusted time before zero stops the operation",
+		"WebVTT may contain none", "-shifted", "current directory", "16 MiB",
+		"Use h, m, s or ms", "1h2m3.125s", "single leading + or -",
+		"--name=value", "-- -captions.srt", "readable regular UTF-8 .srt or .vtt file",
+		"16 MiB, with consistent LF or CRLF line endings", "99 hours, 59 minutes, 59.999 seconds",
+		"0 Success, help or version", "1 Processing or file operation failed",
+		"2 Invalid command or options", "Examples",
 	} {
-		if !strings.Contains(Help, fragment) {
+		if !strings.Contains(strings.Join(strings.Fields(Help), " "), fragment) {
 			t.Errorf("help missing %q", fragment)
+		}
+	}
+	for i, line := range strings.Split(Help, "\n") {
+		if len(line) > 76 {
+			t.Errorf("help line %d has %d columns: %q", i+1, len(line), line)
 		}
 	}
 	if got := VersionText(); Version == "" || got != "subtitle-shift "+Version+"\n" {

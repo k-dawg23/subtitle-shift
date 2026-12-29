@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -19,7 +18,7 @@ type shiftFunc func(input, destination string, force bool, offset int64, policy 
 func run(args []string, stdout, stderr io.Writer, shift shiftFunc) int {
 	options, err := cli.Parse(args)
 	if err != nil {
-		fmt.Fprintf(stderr, "subtitle-shift: %v. See --help.\n", err)
+		printDiagnostic(stderr, usageDiagnostic(err))
 		return 2
 	}
 	switch {
@@ -31,41 +30,29 @@ func run(args []string, stdout, stderr io.Writer, shift shiftFunc) int {
 
 	outcome, err := shift(options.Input, options.Output, options.Force, options.Offset, options.NegativePolicy)
 	if err != nil {
-		switch {
-		case outcome.Published:
-			fmt.Fprintf(stderr, "subtitle-shift: output published to %q, but %v\n", options.Output, err)
-		case !options.Force && errors.Is(err, os.ErrExist):
-			fmt.Fprintf(stderr, "subtitle-shift: %v. Use --force to replace an eligible output.\n", err)
-		default:
-			fmt.Fprintf(stderr, "subtitle-shift: %v\n", err)
-		}
+		printDiagnostic(stderr, processingDiagnostic(options, outcome.Published, err))
 		return 1
 	}
 	if !outcome.Published {
-		fmt.Fprintln(stderr, "subtitle-shift: publication did not complete")
+		printDiagnostic(stderr, "Output publication did not complete.")
 		return 1
 	}
-
-	format := "SRT"
-	if options.Format == ".vtt" {
-		format = "WebVTT"
-	}
-	counts := outcome.Subtitle
-	summary := fmt.Sprintf(
-		"Input: %q\nOutput: %q\nFormat: %s\nOffset: %d ms\nInput cues: %d\nRetained cues: %d\nClipped cues: %d\nRemoved cues: %d\n",
-		options.Input, options.Output, format, options.Offset, counts.Input, counts.Retained, counts.Clipped, counts.Removed,
-	)
-	return writeOutput(stdout, stderr, summary, options.Output)
+	return writeOutput(stdout, stderr, summary(options, outcome.Subtitle), options.Output)
 }
 
 func writeOutput(stdout, stderr io.Writer, output, publishedPath string) int {
-	if _, err := io.WriteString(stdout, output); err != nil {
-		if publishedPath != "" {
-			fmt.Fprintf(stderr, "subtitle-shift: output published to %q, but writing the summary failed: %v\n", publishedPath, err)
-		} else {
-			fmt.Fprintf(stderr, "subtitle-shift: writing to stdout failed: %v\n", err)
-		}
-		return 1
+	written, err := io.WriteString(stdout, output)
+	if err == nil && written != len(output) {
+		err = io.ErrShortWrite
 	}
-	return 0
+	if err == nil {
+		return 0
+	}
+	if publishedPath != "" {
+		printDiagnostic(stderr, fmt.Sprintf("Output was saved to %q, but the summary could not be displayed: %s.",
+			publishedPath, failureDetails(err)))
+	} else {
+		printDiagnostic(stderr, "Could not write to stdout: "+failureDetails(err)+".")
+	}
+	return 1
 }
