@@ -56,6 +56,7 @@ const oneShortened = "\n1 of the 2 entries kept was shortened because it would\n
 const oneRemoved = "\n1 entry was removed because it would have finished\nbefore or exactly when the video begins.\n"
 const twoRemoved = "\n2 entries were removed because they would have finished\nbefore or exactly when the video begins.\n"
 const emptyVTT = "\nThe WebVTT output is valid and contains no subtitle entries.\n"
+const noEntriesToAdjust = "\n  No subtitle entries were present to adjust."
 const allRemovedVTT = `
 All subtitle entries have been removed by the timing adjustment.
 The output is a valid WebVTT file, but no subtitles will be
@@ -203,8 +204,12 @@ func TestTransformations(t *testing.T) {
 			[]string{"--offset", "0"}, identicalCopy, 1, 1, 0, 0, ""},
 		{"WebVTT zero", "captions.vtt", "captions-shifted.vtt", vttZero, vttZero, "WebVTT",
 			[]string{"--offset", "-0ms"}, identicalCopy, 1, 1, 0, 0, ""},
-		{"WebVTT cue-free input", "captions.vtt", "captions-shifted.vtt", "WEBVTT\n", "WEBVTT\n", "WebVTT",
-			[]string{"--offset", "1s"}, "Subtitles moved 1 second later (+1000 ms).", 0, 0, 0, 0, emptyVTT},
+		{"WebVTT cue-free negative", "captions.vtt", "captions-shifted.vtt", vttHeader, vttHeader, "WebVTT",
+			[]string{"--offset=-3s"}, "Requested adjustment: 3 seconds earlier (-3000 ms)." + noEntriesToAdjust, 0, 0, 0, 0, emptyVTT},
+		{"WebVTT cue-free positive", "captions.vtt", "captions-shifted.vtt", vttHeader, vttHeader, "WebVTT",
+			[]string{"--offset=+2s"}, "Requested adjustment: 2 seconds later (+2000 ms)." + noEntriesToAdjust, 0, 0, 0, 0, emptyVTT},
+		{"WebVTT cue-free zero", "captions.vtt", "captions-shifted.vtt", "WEBVTT\n", "WEBVTT\n", "WebVTT",
+			[]string{"--offset=0"}, "Requested adjustment: no timing change (0 ms)." + noEntriesToAdjust, 0, 0, 0, 0, emptyVTT},
 		{"WebVTT removes all", "captions.vtt", "captions-shifted.vtt", "WEBVTT\n\n" + overlapVTT, "WEBVTT\n", "WebVTT",
 			[]string{"--offset=-4s"}, "Subtitles moved 4 seconds earlier (-4000 ms).", 2, 0, 0, 2, twoRemoved + allRemovedVTT},
 	} {
@@ -601,7 +606,7 @@ func TestDescribeAdjustment(t *testing.T) {
 		{1010, "Subtitles moved 1.01 seconds later (+1010 ms)."},
 		{0, identicalCopy},
 	} {
-		if got := describeAdjustment(tc.offset); got != tc.want {
+		if got := describeAdjustment(tc.offset, false); got != tc.want {
 			t.Errorf("offset %d: got %q, want %q", tc.offset, got, tc.want)
 		}
 	}

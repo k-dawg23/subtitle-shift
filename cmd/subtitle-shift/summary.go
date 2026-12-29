@@ -13,6 +13,7 @@ func summary(options cli.Options, counts subtitle.Result) string {
 	if options.Format == ".vtt" {
 		format = "WebVTT"
 	}
+	cueFree := format == "WebVTT" && counts.Input == 0
 
 	var out strings.Builder
 	fmt.Fprintf(&out, `Subtitle Shift - Completed successfully
@@ -31,7 +32,7 @@ Results
   Entries kept:                   %d
   Entries shortened:              %d
   Entries removed:                %d
-`, options.Input, options.Output, format, describeAdjustment(options.Offset),
+`, options.Input, options.Output, format, describeAdjustment(options.Offset, cueFree),
 		counts.Input, counts.Retained, counts.Clipped, counts.Removed)
 
 	switch {
@@ -66,8 +67,12 @@ displayed during video playback when using this file.
 	return out.String()
 }
 
-func describeAdjustment(offset int64) string {
+func describeAdjustment(offset int64, cueFree bool) string {
+	const noEntries = "\n  No subtitle entries were present to adjust."
 	if offset == 0 {
+		if cueFree {
+			return "Requested adjustment: no timing change (0 ms)." + noEntries
+		}
 		return "No timing change (0 ms). The output is an identical copy."
 	}
 
@@ -85,6 +90,9 @@ func describeAdjustment(offset int64) string {
 	duration := fmt.Sprint(seconds)
 	if milliseconds != 0 {
 		duration += strings.TrimRight(fmt.Sprintf(".%03d", milliseconds), "0")
+	}
+	if cueFree {
+		return fmt.Sprintf("Requested adjustment: %s %s %s (%+d ms).", duration, unit, direction, offset) + noEntries
 	}
 	return fmt.Sprintf("Subtitles moved %s %s %s (%+d ms).", duration, unit, direction, offset)
 }
