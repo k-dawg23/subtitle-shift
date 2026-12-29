@@ -115,9 +115,9 @@ jobs:
           go build -trimpath -buildvcs=true -o "$RUNNER_TEMP/subtitle-shift$suffix" ./cmd/subtitle-shift
           go build -trimpath -buildvcs=true -ldflags '-X github.com/k-dawg23/subtitle-shift/internal/cli.Version=v0.0.0-ci-test' \
             -o "$RUNNER_TEMP/subtitle-shift-stamped$suffix" ./cmd/subtitle-shift
-      - name: Run native production regressions and verify built executables
+      - name: Run Unix production regressions and verify built executables
+        if: runner.os != 'Windows'
         env:
-          SUBTITLE_SHIFT_HOSTED_ACL: ${{ runner.os == 'Windows' && '1' || '0' }}
           SUBTITLE_SHIFT_CI_BINARY_DIR: ${{ runner.temp }}
         run: |
           # Historical feasibility probes have their own manual workflow.
@@ -135,3 +135,22 @@ jobs:
             }
             END { exit missed }
           ' "$report"
+      - name: Run Windows production regressions and verify built executables
+        if: runner.os == 'Windows'
+        # Use the same native shell as the production ACL verification in component CI.
+        shell: pwsh
+        env:
+          SUBTITLE_SHIFT_HOSTED_ACL: '1'
+          SUBTITLE_SHIFT_CI_BINARY_DIR: ${{ runner.temp }}
+        run: |
+          if (-not $env:SUBTITLE_SHIFT_CI_BINARY_DIR) {
+            throw 'Missing production executable directory'
+          }
+          go test -count=1 -v -timeout=3m ./cmd/... ./internal/... | Tee-Object -Variable report
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+          $skipped = $report | Select-String '^\s*--- SKIP: '
+          if ($skipped) {
+            throw "Required native verification NOT RUN: $($skipped.Line.Trim() -join ', ')"
+          }
