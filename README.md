@@ -6,15 +6,15 @@ A fixed adjustment works when the timing difference stays roughly the same throu
 
 ## Get Subtitle Shift
 
-These are the planned v1.0.0 archives. Check [GitHub Releases](https://github.com/k-dawg23/subtitle-shift/releases) for availability. Each archive is intended to contain a standalone executable, this README and the MIT licence. Running a prebuilt executable requires no Go installation.
+Check [GitHub Releases](https://github.com/k-dawg23/subtitle-shift/releases) for v1.0.0 availability. The v1.0.0 package layout includes a standalone executable, this README and the MIT licence in one directory per archive. Running a prebuilt executable requires no Go installation.
 
-| Target | Planned archive |
+| Target | v1.0.0 archive |
 | --- | --- |
 | Linux amd64 (x86-64) | `subtitle-shift-v1.0.0-linux-amd64.tar.gz` |
 | Windows amd64 (x86-64) | `subtitle-shift-v1.0.0-windows-amd64.zip` |
 | macOS arm64 (Apple silicon) | `subtitle-shift-v1.0.0-darwin-arm64.tar.gz` |
 
-Development builds have been verified natively on Ubuntu 24.04 amd64 and Windows 11 amd64, with additional Windows Server 2025 amd64 checks in GitHub Actions. macOS verification has used native macOS 26 arm64 GitHub Actions runners. These are the environments tested so far. Compatibility with other OS versions and architectures remains unverified, as does the installation of the exact release archives.
+Development builds have been verified natively on Ubuntu 24.04 amd64 and Windows 11 amd64, with additional Windows Server 2025 amd64 checks in GitHub Actions. macOS verification has used native macOS 26 arm64 GitHub Actions runners. Compatibility with other OS versions and architectures remains unverified.
 
 When the release is available, download the archive for your platform and `SHA256SUMS.txt` from the same release. Run the command for your platform from the download directory. Compare the full hash with the entry for that exact archive in `SHA256SUMS.txt`. If the hashes differ, discard the archive and download it again. A matching hash checks integrity against the manifest. Publisher authentication requires a trusted source for the archive and manifest.
 
@@ -24,7 +24,7 @@ When the release is available, download the archive for your platform and `SHA25
 sha256sum subtitle-shift-v1.0.0-linux-amd64.tar.gz
 ```
 
-After checking the hash, extract the archive with `tar -xzf subtitle-shift-v1.0.0-linux-amd64.tar.gz` and open a terminal in the extracted directory that contains `subtitle-shift`. The tar archive is intended to preserve executable permissions. If extraction loses them, run `chmod u+x ./subtitle-shift`.
+After checking the hash, extract the archive with `tar -xzf subtitle-shift-v1.0.0-linux-amd64.tar.gz` and open a terminal in the extracted directory that contains `subtitle-shift`. The tar archive stores executable permissions. If extraction loses them, run `chmod u+x ./subtitle-shift`.
 
 ```sh
 ./subtitle-shift --version
@@ -59,7 +59,7 @@ After checking the hash, extract the archive with `tar -xzf subtitle-shift-v1.0.
 ./subtitle-shift --offset 2s '/path/to/My captions.srt'
 ```
 
-The planned macOS executable has no Developer ID signing or Apple notarisation. Downloads can carry quarantine information, and Gatekeeper may block execution. Hosted native tests do not establish how a downloaded archive behaves on a user's Mac. If execution is blocked, check the download source and hash and consult [Apple's guidance on opening apps safely](https://support.apple.com/en-gb/102445). Keep system-wide security protections enabled.
+The macOS executable has no Developer ID signing or Apple notarisation. Downloads can carry quarantine information, and Gatekeeper may block execution. Hosted native tests do not establish how a downloaded archive behaves on a user's Mac. If execution is blocked, check the download source and hash and consult [Apple's guidance on opening apps safely](https://support.apple.com/en-gb/102445). Keep system-wide security protections enabled.
 
 ## Usage
 
@@ -157,12 +157,12 @@ Success summaries, help and version go to standard output. Diagnostics go to sta
 
 ## Build from source
 
-Clone the repository and select the source you want to build. Before v1.0.0 is available, use the `implementation` branch. Once a release is available, check out its tag to build that version.
+Clone the repository and select the source you want to build. For v1.0.0, check out the release tag once it is available.
 
 ```sh
 git clone https://github.com/k-dawg23/subtitle-shift.git
 cd subtitle-shift
-git switch implementation
+git switch --detach v1.0.0
 ```
 
 Run the build commands from the repository root with Go 1.27.4 on your `PATH`. `GOTOOLCHAIN=local` keeps Go from selecting or downloading another toolchain. The application uses only the Go standard library.
@@ -198,7 +198,7 @@ gofmt -l cmd internal feasibility
 go build -trimpath -ldflags '-X github.com/k-dawg23/subtitle-shift/internal/cli.Version=v1.0.0' -o subtitle-shift ./cmd/subtitle-shift
 ```
 
-A version stamp sets the value displayed by `--version`. Official releases come from a designated source revision and use verified native archives and published checksums.
+A version stamp sets the value displayed by `--version`. The release tag identifies the source revision used to build the release archives.
 
 ## Licence
 
